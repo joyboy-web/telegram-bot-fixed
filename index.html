@@ -1426,11 +1426,51 @@ html.chat-lock,body.chat-lock{overflow:hidden;overscroll-behavior:none}
         <span class="srow-mid"><span class="srow-t">Seller Low Ratings</span><span class="srow-s">Temp bans, appeals and manual bans</span></span>
         <svg class="i srow-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
-      <button class="srow" type="button" id="adm-payouts-row" onclick="location.href='/admin/payouts'">
+      <button class="srow" type="button" id="adm-payouts-row" onclick="showSection('payouts'); loadPayouts();">
         <span class="srow-ic"><svg class="i" viewBox="0 0 24 24"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
-        <span class="srow-mid"><span class="srow-t">Payouts</span><span class="srow-s">Pending seller payouts and Mark As Done</span></span>
+        <span class="srow-mid"><span class="srow-t">Payouts</span><span class="srow-s">Pending seller payouts and Mark As Paid</span></span>
         <svg class="i srow-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
+    </div>
+  </section>
+
+  <section class="page" id="pg-adm-payouts">
+    <style>
+      #pg-adm-payouts .po-row{border:1px solid rgba(128,128,128,.28);border-radius:14px;padding:12px;margin:10px 0}
+      #pg-adm-payouts .po-top{display:flex;justify-content:space-between;gap:8px;align-items:center}
+      #pg-adm-payouts .po-k{font-size:12px;opacity:.65}
+      #pg-adm-payouts .po-v{font-weight:600;word-break:break-all}
+      #pg-adm-payouts .po-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+      #pg-adm-payouts .po-badge{border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800;background:rgba(245,185,66,.18);color:#f5b942}
+      #pg-adm-payouts .po-badge.SENT{background:rgba(34,197,94,.18);color:#22c55e}
+      #pg-adm-payouts .po-badge.DELAYED,#pg-adm-payouts .po-badge.REJECTED{background:rgba(239,68,68,.18);color:#ef4444}
+      #pg-adm-payouts .po-guard,#pg-adm-payouts .po-upl{border:1px solid rgba(128,128,128,.28);border-radius:12px;padding:10px;margin-top:10px}
+      #pg-adm-payouts .po-gt{font-weight:800;font-size:14px;margin-bottom:6px}
+      #pg-adm-payouts .po-ban{border-radius:10px;padding:9px 10px;font-weight:800;font-size:13px;margin:8px 0}
+      #pg-adm-payouts .po-ban.GREEN{background:rgba(34,197,94,.18);color:#22c55e}
+      #pg-adm-payouts .po-ban.YELLOW{background:rgba(245,185,66,.2);color:#f5b942}
+      #pg-adm-payouts .po-ban.RED{background:rgba(239,68,68,.18);color:#ef4444}
+      #pg-adm-payouts .po-ban.WAIT{background:rgba(128,128,128,.15)}
+      #pg-adm-payouts .po-yn{border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800}
+      #pg-adm-payouts .po-yn.Y{background:rgba(34,197,94,.18);color:#22c55e}
+      #pg-adm-payouts .po-yn.N{background:rgba(239,68,68,.18);color:#ef4444}
+      #pg-adm-payouts .po-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:8px;border:1px solid rgba(128,128,128,.28);border-radius:10px}
+      #pg-adm-payouts .po-scroll table{border-collapse:collapse;min-width:620px;width:100%;font-size:12px}
+      #pg-adm-payouts .po-scroll th,#pg-adm-payouts .po-scroll td{padding:6px 8px;border-bottom:1px solid rgba(128,128,128,.2);text-align:left;white-space:nowrap}
+      #pg-adm-payouts .po-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+      #pg-adm-payouts .btn{margin-top:8px}
+      #pg-adm-payouts .po-msg{margin-top:8px;font-size:13px;word-break:break-word}
+      #pg-adm-payouts .po-msg.bad{color:#ef4444}#pg-adm-payouts .po-msg.good{color:#22c55e}
+      #pg-adm-payouts input[type=file]{width:100%;margin:6px 0}
+    </style>
+    <button class="back-btn" type="button" id="po-back">&lsaquo; Back</button>
+    <h2 class="page-title">Payouts</h2>
+    <div class="chips" id="po-chips"></div>
+    <div id="po-list"></div>
+    <div class="empty" id="po-empty" style="display:none">No pending payouts</div>
+    <div class="empty" id="po-error" style="display:none">
+      <div>Failed to load payouts, tap to retry</div>
+      <button class="btn" type="button" id="po-retry">Retry</button>
     </div>
   </section>
 
@@ -3973,6 +4013,7 @@ async function openTxByOrder(oid){
           ? 'Payout SENT - Ref: ' + (p.payout_ref || '-') + ' - Date: ' + fmtDate(p.marked_at)
           : 'Seller Payout SENT'));
         mid.appendChild(el('div', 's', 'Order ' + p.order_id));
+        if (p.role === 'seller' && p.receipt_note) mid.appendChild(el('div', 's', 'Note: ' + p.receipt_note));
         if (p.role === 'seller' && p.has_receipt) {            // receipt the admin uploaded for this payout (owner-only download)
           const dl = el('button', 'btn sm secondary', 'Download receipt'); dl.type = 'button';
           dl.addEventListener('click', async function(ev){
@@ -3995,6 +4036,208 @@ async function openTxByOrder(oid){
     } finally { busy = false; }
   }
   obs.observe(list, { childList: true });
+})();
+
+/* ===================== PAYOUTS SECTION (admin, inside this file: no separate page, no extra HTML route) ===================== */
+function showSection(name){
+  try { TAB_OF['pg-adm-payouts'] = 'pg-settings'; } catch (e) {}      // TAB_OF is declared further down; set lazily
+  goPage('pg-adm-' + name);
+}
+const po = { filter: 'PENDING', rows: [], busy: {}, guard: {}, queue: Promise.resolve(), loading: false };
+function poMoney(k){ return '₦' + (Number(k || 0) / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 }); }
+function poNaira(n){ return '₦' + Number(n || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 }); }
+function poCell(k, v){ const d = el('div'); d.appendChild(el('div', 'po-k', k)); d.appendChild(el('div', 'po-v', v)); return d; }
+function poChips(){
+  const box = $('po-chips'); if (!box) return; clearNode(box);
+  [['PENDING', 'Pending'], ['SENT', 'Sent'], ['ALL', 'All']].forEach(function(f){
+    const b = el('button', 'chip' + (po.filter === f[0] ? ' active' : ''), f[1]); b.type = 'button';
+    b.addEventListener('click', function(){ po.filter = f[0]; poChips(); loadPayouts(); });
+    box.appendChild(b);
+  });
+}
+function poFetchGuard(oid, force){
+  const g = po.guard[oid];
+  if (!force && g && g.d && Date.now() - g.t < 50000) return Promise.resolve(g.d);
+  const p = po.queue.then(function(){
+    return api('/admin/payout/' + encodeURIComponent(oid) + '/pre-send-check', { headers: getAuthHeader() })
+      .then(function(r){ if (!r.res.ok) throw new Error('check failed'); return r.data; });
+  });
+  po.queue = p.catch(function(){});
+  return p.then(function(d){ po.guard[oid] = { t: Date.now(), d: d }; return d; });
+}
+function poDrawGuard(body, d){
+  clearNode(body);
+  if (!d) { body.appendChild(el('div', 'po-ban RED', 'DO NOT SEND - the check could not run. Tap Refresh Check.')); return; }
+  const msg = { GREEN: 'Safe to send - No spend after request - Available covers request',
+                YELLOW: 'Warning - Seller spent after request but still has enough - Check log before sending',
+                RED: 'DO NOT SEND - Seller already used money - See log below' }[d.warning_level] || '';
+  body.appendChild(el('div', 'po-ban ' + d.warning_level, msg));
+  if (d.warning_level === 'RED' && d.block_reason) body.appendChild(el('div', 'po-ban RED', d.block_reason));
+  const g = el('div', 'po-grid');
+  g.appendChild(poCell('Requested', poMoney(d.requested_amount_kobo))); g.appendChild(poCell('Wallet balance', poMoney(d.wallet_balance_kobo)));
+  g.appendChild(poCell('Hold', poMoney(d.hold_amount_kobo))); g.appendChild(poCell('Available', poMoney(d.available_balance_kobo)));
+  const yn = el('div'); yn.appendChild(el('div', 'po-k', 'Can send')); yn.appendChild(el('span', 'po-yn ' + (d.can_send ? 'Y' : 'N'), d.can_send ? 'YES' : 'NO'));
+  g.appendChild(yn); body.appendChild(g);
+  const wrap = el('div', 'po-scroll'), t = el('table'), th = el('tr');
+  ['Date', 'Type', 'Amount', 'Description', 'Status', 'Ref', 'Balance After'].forEach(function(h){ th.appendChild(el('th', '', h)); });
+  t.appendChild(th);
+  const rows = d.transactions || [];
+  if (!rows.length) { const e = el('tr'), td = el('td', '', 'No transactions yet'); td.colSpan = 7; e.appendChild(td); t.appendChild(e); }
+  rows.forEach(function(x){
+    const tr = el('tr');
+    [fmtDate(x.date), x.type, poMoney(x.amount_kobo), x.description, x.status, x.reference || '-', x.balance_after == null ? '-' : poMoney(x.balance_after)]
+      .forEach(function(v){ tr.appendChild(el('td', '', String(v))); });
+    t.appendChild(tr);
+  });
+  wrap.appendChild(t); body.appendChild(wrap);
+}
+function poGuardBox(card, r, markBtn, ctl){
+  const box = el('div', 'po-guard'); box.appendChild(el('div', 'po-gt', 'Pre-Send Check - Check Before You Send Money'));
+  const body = el('div'); box.appendChild(body);
+  const bt = el('div', 'po-btns');
+  const rf = el('button', 'btn secondary', 'Refresh Check'); rf.type = 'button';
+  const rj = el('button', 'btn secondary', 'Reject Request'); rj.type = 'button'; rj.style.display = 'none';
+  rj.addEventListener('click', function(){ poReject(r); });
+  bt.appendChild(rf); bt.appendChild(rj); box.appendChild(bt);
+  card.insertBefore(box, ctl.anchor);
+  function apply(d){
+    poDrawGuard(body, d);
+    const ok = !!(d && d.can_send);
+    markBtn.disabled = !ok; if (ctl.send) ctl.send.disabled = !ok;
+    rj.style.display = (!d || (d.warning_level === 'RED' && d.status === 'PENDING')) ? '' : 'none';
+    rf.disabled = false;
+  }
+  function run(force){
+    markBtn.disabled = true; if (ctl.send) ctl.send.disabled = true; rf.disabled = true;
+    clearNode(body); body.appendChild(el('div', 'po-ban WAIT', 'Checking the seller log...'));
+    poFetchGuard(r.order_id, force).then(apply, function(){ apply(null); });
+  }
+  rf.addEventListener('click', function(){ run(true); });
+  ctl.run = run; run(false);
+}
+async function poReject(r){
+  if (!confirm('Reject this payout request? The seller hold is released and nothing is debited.')) return;
+  try {
+    const x = await api('/api/admin/payouts/' + encodeURIComponent(r.order_id) + '/reject', { method: 'POST', headers: getAuthHeader() });
+    if (!x.res.ok) showToast((x.data && x.data.error) || 'Could not reject');
+  } catch (e) { showToast('Network error'); }
+  delete po.guard[r.order_id]; loadPayouts();
+}
+async function poDownload(oid, msg){
+  try {
+    const res = await fetch('/api/payouts/' + encodeURIComponent(oid) + '/receipt', { headers: getAuthHeader() });
+    if (!res.ok) throw new Error(res.status === 404 ? 'No receipt uploaded yet' : 'Could not download');
+    const cd = res.headers.get('Content-Disposition') || '', m = /filename="([^"]+)"/.exec(cd);
+    saveBlob(await res.blob(), m ? m[1] : 'payout_receipt');
+  } catch (e) { msg.className = 'po-msg bad'; msg.textContent = e.message || 'Could not download'; }
+}
+function poUploadBox(card, r, ctl){
+  const u = el('div', 'po-upl'); u.appendChild(el('div', 'po-gt', 'Upload Bank Receipt'));
+  const f = el('input'); f.type = 'file'; f.accept = 'image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf';
+  const ref = el('input', 'input'); ref.type = 'text'; ref.maxLength = 60; ref.placeholder = 'Bank reference (optional)'; ref.autocomplete = 'off';
+  const note = el('input', 'input'); note.type = 'text'; note.maxLength = 200; note.placeholder = 'Note (optional)'; note.autocomplete = 'off';
+  const msg = el('div', 'po-msg');
+  u.appendChild(f); u.appendChild(ref); u.appendChild(note);
+  let send = null;
+  if (r.status !== 'SENT') { send = el('button', 'btn', 'Upload Receipt & Mark As Sent'); send.type = 'button'; send.disabled = true; u.appendChild(send); ctl.send = send; }
+  const only = el('button', 'btn secondary', r.status === 'SENT' ? 'Replace Receipt' : 'Upload Receipt Only - Keep PENDING'); only.type = 'button'; u.appendChild(only);
+  const dl = el('button', 'btn secondary', 'Download Receipt'); dl.type = 'button'; dl.addEventListener('click', function(){ poDownload(r.order_id, msg); });
+  u.appendChild(dl); u.appendChild(msg);
+  async function go(mode){
+    const oid = r.order_id, file = f.files && f.files[0];
+    msg.className = 'po-msg';
+    if (!file) { msg.className = 'po-msg bad'; msg.textContent = 'Choose a receipt file first.'; return; }
+    if (!/\.(jpe?g|png|webp|pdf)$/i.test(file.name)) { msg.className = 'po-msg bad'; msg.textContent = 'Only JPG, PNG, WEBP or PDF.'; return; }
+    if (file.size > 10 * 1024 * 1024) { msg.className = 'po-msg bad'; msg.textContent = 'File is too large (max 10MB).'; return; }
+    if (mode === 'send' && !confirm('Mark this payout as SENT? The seller wallet will be debited now.')) return;
+    const key = 'up-' + oid; if (po.busy[key]) return; po.busy[key] = true;
+    if (send) send.disabled = true; only.disabled = true; msg.textContent = 'Uploading...';
+    const fd = new FormData(); fd.append('file', file); fd.append('mode', mode); fd.append('bank_ref', ref.value.trim()); fd.append('note', note.value.trim());
+    try {
+      const x = await api('/admin/payout/' + encodeURIComponent(oid) + '/upload-receipt', { method: 'POST', body: fd });
+      const d = x.data || {};
+      if (x.res.ok && d.success) {
+        msg.className = 'po-msg good';
+        msg.textContent = (d.status === 'SENT' ? 'Marked SENT. ' : 'Receipt saved, still ' + d.status + '. ') + (d.tg_sent ? 'Telegram receipt sent.' : 'Telegram not sent' + (d.tg_error ? ' (' + d.tg_error + ')' : '') + '.');
+        delete po.guard[oid]; setTimeout(loadPayouts, 1200);
+      } else { msg.className = 'po-msg bad'; msg.textContent = d.error || 'Upload failed.'; }
+    } catch (e) { msg.className = 'po-msg bad'; msg.textContent = 'Network error. Try again.'; }
+    delete po.busy[key]; only.disabled = false;
+    if (send) { const g = po.guard[oid]; send.disabled = !(g && g.d && g.d.can_send); }
+  }
+  if (send) send.addEventListener('click', function(){ go('send'); });
+  only.addEventListener('click', function(){ go('only'); });
+  card.appendChild(u);
+}
+function poRender(){
+  const list = $('po-list'), emp = $('po-empty'), err = $('po-error');
+  clearNode(list); err.style.display = 'none';
+  const open = { PENDING: 1, QUEUED: 1, DELAYED: 1 };
+  const rows = po.rows.filter(function(r){
+    if (po.filter === 'PENDING') return open[r.status];
+    if (po.filter === 'SENT') return r.status === 'SENT';
+    return true;
+  });
+  emp.textContent = po.filter === 'PENDING' ? 'No pending payouts' : 'No payouts here';
+  emp.style.display = rows.length ? 'none' : '';
+  rows.forEach(function(r){
+    const c = el('div', 'po-row'), top = el('div', 'po-top');
+    top.appendChild(el('div', 'po-v', 'Order ' + r.order_id)); top.appendChild(el('span', 'po-badge ' + r.status, r.status)); c.appendChild(top);
+    const g = el('div', 'po-grid');
+    g.appendChild(poCell('Seller', r.seller_name || '-')); g.appendChild(poCell('Order', r.order_id));
+    g.appendChild(poCell('Amount', poNaira(r.amount))); g.appendChild(poCell('Due date', fmtDate(r.payout_due_at)));
+    g.appendChild(poCell('Bank', (r.bank_name || '-') + ' · ' + (r.account_number || '-'))); g.appendChild(poCell('Account name', r.account_name || '-'));
+    if (r.status === 'SENT') g.appendChild(poCell('Payout Ref', r.payout_ref || '-'));
+    c.appendChild(g);
+    const ctl = {};
+    const open_ = r.status !== 'SENT' && r.status !== 'REJECTED';
+    let mark = null, refIn = null, rowMsg = el('div', 'po-msg');
+    if (open_) {
+      refIn = el('input', 'input'); refIn.type = 'text'; refIn.maxLength = 60; refIn.placeholder = 'Payout Ref (required)'; refIn.autocomplete = 'off'; refIn.style.marginTop = '10px';
+      mark = el('button', 'btn', 'Mark As Paid'); mark.type = 'button'; mark.disabled = true;
+      ctl.anchor = refIn;
+      c.appendChild(refIn); c.appendChild(mark); c.appendChild(rowMsg);
+      mark.addEventListener('click', async function(){
+        const oid = r.order_id, ref = refIn.value.trim();
+        if (po.busy[oid]) return;                              // blocks double tap
+        if (ref.length < 3) { rowMsg.className = 'po-msg bad'; rowMsg.textContent = 'Enter the payout reference.'; return; }
+        po.busy[oid] = true; mark.disabled = true; rowMsg.className = 'po-msg'; rowMsg.textContent = 'Saving...';
+        try {
+          const x = await api('/api/admin/payouts/' + encodeURIComponent(oid) + '/done', { method: 'POST', headers: jsonHeaders(), body: JSON.stringify({ payout_ref: ref }) });
+          const d = x.data || {};
+          if (x.res.ok || (x.res.status === 409 && d.code === 'ALREADY_SENT')) {
+            showToast(x.res.ok ? 'Marked as paid' : 'Already paid out');
+            delete po.guard[oid]; delete po.busy[oid]; await loadPayouts(); return;
+          }
+          rowMsg.className = 'po-msg bad'; rowMsg.textContent = d.error || 'Could not save. Try again.';
+          if (d.code === 'PRESEND_BLOCKED') { delete po.guard[oid]; if (ctl.run) ctl.run(true); }
+          else mark.disabled = false;
+        } catch (e) { rowMsg.className = 'po-msg bad'; rowMsg.textContent = 'Network error. Try again.'; mark.disabled = false; }
+        delete po.busy[oid];
+      });
+      poGuardBox(c, r, mark, ctl);
+    }
+    if (r.status !== 'REJECTED') poUploadBox(c, r, ctl);
+    if (r.receipt_note) c.appendChild(el('div', 'po-msg', 'Receipt note: ' + r.receipt_note));
+    list.appendChild(c);
+  });
+}
+async function loadPayouts(){
+  const list = $('po-list'), emp = $('po-empty'), err = $('po-error');
+  if (!list || po.loading) return;
+  po.loading = true;
+  try {
+    const r = await api('/api/admin/payouts?status=', { headers: getAuthHeader() });
+    if (!r.res.ok || !r.data || !Array.isArray(r.data.payouts)) throw new Error('bad response');
+    po.rows = r.data.payouts; poRender();
+  } catch (e) { clearNode(list); emp.style.display = 'none'; err.style.display = ''; }
+  finally { po.loading = false; }
+}
+(function poInit(){
+  poChips();
+  const b = $('po-back'); if (b) b.addEventListener('click', function(){ navBack('pg-admin'); });
+  const rt = $('po-retry'); if (rt) rt.addEventListener('click', function(){ loadPayouts(); });
+  setInterval(function(){ const pg = $('pg-adm-payouts'); if (pg && pg.classList.contains('active') && !document.hidden && !Object.keys(po.busy).length) loadPayouts(); }, 60000);
 })();
 
 /* ===================== MINOR FIXES 1-9 + BATCH 4 ===================== */
@@ -5734,9 +5977,16 @@ async function pfAction(){
   }
   if (pf.step === 'code') {
     const v = $('pf-code').value.trim();
-    if (!/^\d{6}$/.test(v)) { b7.pfPad.error('Enter the 6-digit code'); return; }
-    pf.code = v;
-    pfShow('new');
+    if (!/^\d{6}$/.test(v)) { b7.pfPad.error('Enter the 6-digit code'); return; }   // format only: the SERVER decides if the code is right
+    btn.disabled = true;
+    try {
+      const r = await api('/api/verify-reset-code', { method: 'POST', headers: jsonHeaders(), body: JSON.stringify({ code: v }) });
+      const d = r.data || {};
+      if (r.res.ok && d.verified === true) { pf.code = v; pfShow('new'); return; }       // ONLY here does the new PIN screen open
+      if (r.res.status === 429 || d.code === 'RATE_LIMITED') { pfShow('send'); pfLocked((Number(d.retry_after) || 600) * 1000); return; }
+      b7.pfPad.error(d.error || 'Invalid or expired code. Request a new code.');
+    } catch (e) { b7.pfPad.error('Network error. Try again.'); }
+    finally { btn.disabled = false; }
   }
 }
 
