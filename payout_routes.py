@@ -1,7 +1,6 @@
 """
 payout_routes.py - NEW file. The routes for the Payout Patch, registered once from app.py with register(app, core).
 
-  GET  /admin/payouts                      page shell (no data in it)
   GET  /api/admin/payouts                  admin only: list + filter + search + SENT audit
   POST /api/admin/payouts/<order_id>/done  admin only: Mark As Done (payout_logs only)
   GET  /api/payouts/mine                   signed-in user: read-only payout lines for seller / buyer history
@@ -136,6 +135,7 @@ def _pre_send_check(sb, request_id):
         "spent_after_request_flag": spent_flag, "spent_after_request_kobo": spent_total,
         "can_send": can_send, "block_reason": block_reason, "warning_level": level,
         "has_receipt": bool(wr.get("receipt_path")),
+        "receipt_note": wr.get("receipt_note"),
     }
 
 
@@ -161,15 +161,6 @@ def register(app, core):
         except Exception:
             logging.warning("payouts: order details unavailable", exc_info=True)
         return out
-
-    @bp.route("/admin/payouts", methods=["GET"])
-    def admin_payouts_page():
-        # Page shell only. Every piece of data comes from /api/admin/payouts, which checks Telegram auth + admin.
-        try:
-            with open(os.path.join(_HERE, "admin_payouts.html"), "rb") as fh:
-                return Response(fh.read(), mimetype="text/html")
-        except OSError:
-            return jsonify({"error": "Not found"}), 404
 
     @bp.route("/api/admin/payouts", methods=["GET"])
     @core.require_auth
@@ -201,6 +192,7 @@ def register(app, core):
                 "status": r.get("payout_status"), "payout_ref": r.get("payout_ref"),
                 "marked_at": r.get("marked_at"), "admin_marked_by": r.get("admin_marked_by"),
             }
+            item["receipt_note"] = w.get("receipt_note")          # additive: shown on the admin page
             if item["status"] == "SENT":
                 sent.append(item)
             if status in payout_check.STATUSES and item["status"] != status:
@@ -382,6 +374,16 @@ def register(app, core):
                         o["has_receipt"] = bool(got.get(str(o["order_id"])))
         except Exception:
             logging.info("payouts_mine: receipt flags unavailable (payout_setup_receipt.sql not run yet?)")
+        try:                                                   # additive: the admin's note, shown to the seller (separate try: works even if only one column exists)
+            ids = [o["order_id"] for o in out if o.get("role") == "seller"]
+            if ids:
+                notes = {str(r["id"]): r.get("receipt_note") for r in
+                         (sb.table("withdrawal_requests").select("id,receipt_note").in_("id", ids).eq("seller_id", tid).execute().data or [])}
+                for o in out:
+                    if o.get("role") == "seller":
+                        o["receipt_note"] = notes.get(str(o["order_id"]))
+        except Exception:
+            logging.info("payouts_mine: receipt notes unavailable (payout_setup_receipt.sql not run yet?)")
         return jsonify({"payouts": out}), 200
 
     @bp.route("/api/payouts/notifications", methods=["GET"])
@@ -496,7 +498,7 @@ def register(app, core):
                 return jsonify({"error": (guard or {}).get("block_reason") or "Blocked by pre-send check", "code": "PRESEND_BLOCKED",
                                 "block_reason": (guard or {}).get("block_reason"), "warning_level": (guard or {}).get("warning_level")}), 409
         try:                                                   # the one new column must exist BEFORE we debit anything
-            sb.table("withdrawal_requests").select("receipt_path").eq("id", rid).limit(1).execute()
+            sb.table("withdrawal_requests").select("receipt_path,receipt_note").eq("id", rid).limit(1).execute()
         except Exception:
             logging.exception("admin_upload_receipt: receipt_path column missing")
             return jsonify({"error": "Receipt storage is not set up. Run payout_setup_receipt.sql first. Nothing was changed.",
@@ -518,7 +520,10 @@ def register(app, core):
                 logging.info("admin_upload_receipt: could not remove a stray receipt file")
 
         def _save_path():
-            sb.table("withdrawal_requests").update({"receipt_path": path}).eq("id", rid).execute()
+            upd = {"receipt_path": path}
+            if note:
+                upd["receipt_note"] = note
+            sb.table("withdrawal_requests").update(upd).eq("id", rid).execute()
 
         download_url = "/api/payouts/{}/receipt".format(rid)
         amount_kobo = int(wr.get("amount_kobo") or 0)
