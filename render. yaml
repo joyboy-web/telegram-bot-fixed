@@ -34,3 +34,5 @@ services:
         sync: false
       - key: PAYSTACK_PUBLIC_KEY
         sync: false
+      - key: TELEGRAM_ADMIN_CHAT_ID
+        sync: false
