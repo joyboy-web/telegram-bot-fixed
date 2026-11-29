@@ -345,8 +345,8 @@ def _notify_pin_changed(tid, how):
     """Best-effort Telegram message so an unexpected PIN change is noticed. Never raises, never contains the PIN."""
     try:
         _async(_tg_send, tid, f"Your PayLock PIN was {how}. If this was not you, contact support right away.")
-    except Exception:
-        logging.warning("_notify_pin_changed: could not queue message", exc_info=True)
+    except Exception as e:
+        logging.warning("_notify_pin_changed: failed (%s)", type(e).__name__)
 
 
 def extract_init_data():
@@ -1622,8 +1622,8 @@ def _tg_send(chat_id, text):
             timeout=8,
         )
         return bool(res.ok)
-    except Exception:
-        logging.warning("_tg_send: failed for chat_id=%s", chat_id, exc_info=True)
+    except Exception as e:
+        logging.warning("_tg_send: failed for chat_id=%s (%s)", chat_id, type(e).__name__)   # type only: the exception text/URL contains the bot token
         return False
 
 
@@ -2459,6 +2459,9 @@ def wallet_reset_pin(user):
 
     if not code:
         otp = _reset_otp_code(tid, pin_hash, window)
+        otp = _reset_code_issue(tid, otp)                     # saved (hashed) copy of the exact code that is sent
+        if otp is None:                                       # could not save it: send nothing, PIN reset stays blocked
+            return jsonify({"error": "PIN reset is temporarily unavailable. Try again later.", "code": "RESET_UNAVAILABLE"}), 503
         sent = _tg_send(
             tid,
             f"Your PayLock PIN reset code is {otp}. It expires in 10 to 20 minutes. "
@@ -2481,6 +2484,7 @@ def wallet_reset_pin(user):
     for w in (window, window - 1):
         if hmac.compare_digest(code, _reset_otp_code(tid, pin_hash, w)):
             code_ok = True
+    code_ok = _reset_saved_final(tid, code)                   # the code must have passed /api/verify-reset-code; fails closed
     if not code_ok:
         return _pin_failure_response(tid, u, error="Incorrect code", code="OTP_INVALID")
 
@@ -2491,8 +2495,134 @@ def wallet_reset_pin(user):
         "pin_locked_until": None,
     }).eq("telegram_id", tid).execute()
 
+    _reset_code_consume(tid)
     _notify_pin_changed(tid, "reset")
     return jsonify({"status": "success", "success": True}), 200
+
+
+# ---- Saved reset codes (additive): the code that was sent is stored HASHED, expires in 10 minutes, works once,
+# only the newest code can pass, and 5 wrong tries lock code entry for 10 minutes. Table: password_reset_codes
+# (reset_code_setup.sql). If that table is missing, PIN reset FAILS CLOSED (no code is sent, no PIN can be changed).
+RESET_CODE_PURPOSE = "password_reset"
+RESET_CODE_TTL_SECONDS = 600
+RESET_CODE_MAX_WRONG = 5
+RESET_CODE_LOCK_SECONDS = 600
+RESET_CODE_BAD = "Invalid or expired code. Request a new code."
+
+
+def _reset_code_hash(tid, code):
+    key = hashlib.sha256(("paylock-reset-code-store|" + str(BOT_TOKEN)).encode()).digest()
+    return hmac.new(key, f"{tid}|{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _reset_code_rows(tid):
+    return (
+        supabase.table("password_reset_codes").select("*")
+        .eq("user_id", tid).eq("purpose", RESET_CODE_PURPOSE)
+        .order("created_at", desc=True).limit(10).execute().data or []
+    )
+
+
+def _reset_code_issue(tid, legacy_otp):
+    """Called right before the code is sent. Saves a NEW random code (hashed) and returns it, so the code in the bot chat
+    is the code on file. Any older code stops working. Returns None if it could not be saved: FAIL CLOSED, nothing is sent."""
+    try:
+        now = datetime.now(timezone.utc)
+        code = f"{secrets.randbelow(1000000):06d}"
+        ins = supabase.table("password_reset_codes").insert({
+            "user_id": tid, "code_hash": _reset_code_hash(tid, code), "purpose": RESET_CODE_PURPOSE,
+            "created_at": now.isoformat(), "expires_at": (now + timedelta(seconds=RESET_CODE_TTL_SECONDS)).isoformat(),
+            "used": False, "invalidated": False, "attempts": 0,
+        }).execute()
+    except Exception as e:
+        logging.warning("_reset_code_issue: saved codes unavailable (%s); reset blocked (run reset_code_setup.sql)", type(e).__name__)
+        return None
+    try:
+        new_id = (ins.data or [{}])[0].get("id")
+        q = supabase.table("password_reset_codes").update({"invalidated": True}) \
+            .eq("user_id", tid).eq("purpose", RESET_CODE_PURPOSE).eq("invalidated", False)
+        if new_id is not None:
+            q = q.neq("id", new_id)
+        q.execute()
+    except Exception:
+        logging.warning("_reset_code_issue: could not retire older codes (newest code still wins)")
+    return code
+
+
+def _reset_saved_final(tid, code):
+    """For the final 'set new PIN' step. True only if this exact code was verified, is the newest, and is still unused.
+    FAIL CLOSED: table missing, database error or no saved code all return False (PIN change blocked)."""
+    try:
+        rows = _reset_code_rows(tid)
+    except Exception:
+        return False
+    if not rows:
+        return False
+    r = rows[0]                                           # only the newest code counts
+    return bool(
+        r.get("used") and not r.get("invalidated") and not r.get("consumed_at")
+        and _lock_seconds_remaining(r.get("valid_until")) > 0
+        and hmac.compare_digest(str(r.get("code_hash") or ""), _reset_code_hash(tid, code))
+    )
+
+
+def _reset_code_consume(tid):
+    try:
+        supabase.table("password_reset_codes").update({
+            "consumed_at": datetime.now(timezone.utc).isoformat(), "invalidated": True,
+        }).eq("user_id", tid).eq("purpose", RESET_CODE_PURPOSE).eq("invalidated", False).execute()
+    except Exception:
+        logging.warning("_reset_code_consume: could not mark the code consumed")
+
+
+@app.route("/api/verify-reset-code", methods=["POST"])
+@require_auth
+@limiter.limit("30 per hour")
+def verify_reset_code(user):
+    """Step 2 of Forgot PIN, checked by the SERVER before the 'new PIN' screen opens. The user is the signed-in Telegram
+    user, never a value typed in the browser."""
+    tid = user["telegram_id"]
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code") or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        return jsonify({"error": RESET_CODE_BAD, "code": "OTP_INVALID"}), 400
+    try:
+        rows = _reset_code_rows(tid)
+    except Exception as e:
+        logging.warning("verify_reset_code: saved codes unavailable (%s); blocked (run reset_code_setup.sql)", type(e).__name__)
+        return jsonify({"error": "PIN reset is temporarily unavailable. Try again later.", "code": "RESET_UNAVAILABLE"}), 503
+    lock = max([_lock_seconds_remaining(r.get("locked_until")) for r in rows] or [0])
+    if lock > 0:
+        return jsonify({"error": "Too many wrong codes. Try again later.", "code": "RATE_LIMITED", "retry_after": lock}), 429
+    latest = rows[0] if rows else None
+    if not latest or latest.get("used") or latest.get("invalidated") or _lock_seconds_remaining(latest.get("expires_at")) <= 0:
+        return jsonify({"error": RESET_CODE_BAD, "code": "OTP_INVALID"}), 400
+    if hmac.compare_digest(str(latest.get("code_hash") or ""), _reset_code_hash(tid, code)):
+        now = datetime.now(timezone.utc)
+        try:
+            claim = supabase.table("password_reset_codes").update({
+                "used": True, "used_at": now.isoformat(),
+                "valid_until": (now + timedelta(seconds=RESET_CODE_TTL_SECONDS)).isoformat(),
+            }).eq("id", latest["id"]).eq("used", False).eq("invalidated", False).execute()
+        except Exception as e:
+            logging.warning("verify_reset_code: could not mark the code used (%s)", type(e).__name__)
+            return jsonify({"error": "Could not verify the code. Try again.", "code": "TRY_AGAIN"}), 503
+        if not (claim.data or []):                         # someone else used it a moment ago: one time only
+            return jsonify({"error": RESET_CODE_BAD, "code": "OTP_INVALID"}), 400
+        return jsonify({"status": "success", "success": True, "verified": True}), 200
+    attempts = int(latest.get("attempts") or 0) + 1
+    try:
+        if attempts >= RESET_CODE_MAX_WRONG:
+            supabase.table("password_reset_codes").update({
+                "attempts": attempts, "invalidated": True,
+                "locked_until": (datetime.now(timezone.utc) + timedelta(seconds=RESET_CODE_LOCK_SECONDS)).isoformat(),
+            }).eq("id", latest["id"]).execute()
+            return jsonify({"error": "Too many wrong codes. Try again later.", "code": "RATE_LIMITED",
+                            "retry_after": RESET_CODE_LOCK_SECONDS}), 429
+        supabase.table("password_reset_codes").update({"attempts": attempts}).eq("id", latest["id"]).execute()
+    except Exception as e:
+        logging.warning("verify_reset_code: could not count the wrong try (%s)", type(e).__name__)
+    return jsonify({"error": RESET_CODE_BAD, "code": "OTP_INVALID", "attempts_left": max(0, RESET_CODE_MAX_WRONG - attempts)}), 400
 
 
 # =============================================================================
@@ -2670,8 +2800,8 @@ def _verify_transfer(reference):
         if res.status_code >= 400 or not body.get("status"):
             return "unknown", None
         return "found", str((body.get("data") or {}).get("status") or "").lower()
-    except Exception:
-        logging.warning("_verify_transfer: could not reach Paystack for %s", reference, exc_info=True)
+    except Exception as e:
+        logging.warning("_verify_transfer: failed (%s)", type(e).__name__)
         return "unknown", None
 
 
@@ -4470,8 +4600,8 @@ def _tg_send_document(chat_id, filename, blob, caption):
             timeout=120,
         )
         return bool(res.ok)
-    except Exception:
-        logging.warning("_tg_send_document: failed for chat_id=%s", chat_id, exc_info=True)
+    except Exception as e:
+        logging.warning("_tg_send_document: failed for chat_id=%s (%s)", chat_id, type(e).__name__)   # type only: the exception text/URL contains the bot token
         return False
 
 
@@ -4487,8 +4617,8 @@ def _tg_send_link(chat_id, text, button_text, link):
             timeout=8,
         )
         return bool(res.ok)
-    except Exception:
-        logging.warning("_tg_send_link: failed for chat_id=%s", chat_id, exc_info=True)
+    except Exception as e:
+        logging.warning("_tg_send_link: failed for chat_id=%s (%s)", chat_id, type(e).__name__)   # type only: the exception text/URL contains the bot token
         return False
 
 
@@ -4522,8 +4652,8 @@ def _deliver_after_release(order):
                     raw = path.rsplit("/", 1)[-1]
                     fname = secure_name(raw.split("_", 1)[1] if "_" in raw else raw) or "download"
                     sent = _tg_send_document(buyer, fname, blob, f"Delivery confirmed. Here is your file for {name}.")
-            except Exception:
-                logging.warning("_deliver_after_release: file send failed for order %s", oid, exc_info=True)
+            except Exception as e:
+                logging.warning("_deliver_after_release: failed (%s)", type(e).__name__)
             if not sent:
                 _tg_send_link(buyer, f"Delivery confirmed for {name}. Open PayLock to download your file.", "Open PayLock", _app_link())
 
@@ -6905,8 +7035,8 @@ async def _bot_start(update, context):
                 else:
                     text = _WELCOME_TEXT + "\n\nProduct not found."
             # any other arg: plain welcome, no crash
-    except Exception:
-        logging.warning("_bot_start: deep link handling failed", exc_info=True)
+    except Exception as e:
+        logging.warning("_bot_start: failed (%s)", type(e).__name__)
         text, kb = _WELCOME_TEXT, _open_button()
     await update.message.reply_text(text, reply_markup=kb)
 
