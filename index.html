@@ -607,6 +607,21 @@ html.chat-lock,body.chat-lock{overflow:hidden;overscroll-behavior:none}
 /* ===== SEND BUTTON (SVG only): Black mode = white button + black icon, White mode = black button + white icon (from .btn theme vars) ===== */
 .btn.sm.send-ic{width:44px;height:44px;min-width:44px;padding:0;border-radius:22px;flex:none}
 .btn.sm.send-ic .i{width:20px;height:20px}
+
+/* ===== PREMIUM UX PATCH (CSS only, additive) ===== */
+#pg-chat.chat-inview #support-head,#pg-chat.chat-inview #chat-head{max-height:none;height:auto;min-height:56px;overflow:visible}
+#chat-head .chat-head-txt,#support-head .chat-head-txt{min-width:0}
+#chat-head-title{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-head-name .vbadge{flex:none}
+.sup-b,.chat-msg,.sup-txt{overflow-wrap:anywhere;min-width:0}
+.sup-b{max-width:min(82%,420px)}
+.chat-msg{max-width:min(85%,420px)}
+.sup-q{min-width:0;overflow:hidden}
+#chat-messages,#support-thread,#adms-msgs{scroll-behavior:smooth;-webkit-overflow-scrolling:touch}
+#pg-chat.chat-inview #chat-messages,#pg-chat.chat-inview #support-thread{padding-top:12px;padding-bottom:12px;scroll-padding-bottom:12px}
+.sheet{max-height:92vh;max-height:92dvh}
+.tcard{max-height:88vh;max-height:88dvh}
+.sup-bar .sup-pill,#chat-input{min-width:0;font-size:16px}
 </style>
 </head>
 <body>
@@ -1426,7 +1441,7 @@ html.chat-lock,body.chat-lock{overflow:hidden;overscroll-behavior:none}
         <span class="srow-mid"><span class="srow-t">Seller Low Ratings</span><span class="srow-s">Temp bans, appeals and manual bans</span></span>
         <svg class="i srow-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
-      <button class="srow" type="button" id="adm-payouts-row" onclick="showSection('payouts'); loadPayouts();">
+      <button class="srow" type="button" id="adm-payouts-row" data-go="pg-adm-payouts">
         <span class="srow-ic"><svg class="i" viewBox="0 0 24 24"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span>
         <span class="srow-mid"><span class="srow-t">Payouts</span><span class="srow-s">Pending seller payouts and Mark As Paid</span></span>
         <svg class="i srow-chev" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
@@ -1950,20 +1965,31 @@ function buildPdf(title, rows){
 }
 
 /* ---------- Fees (must match backend calc_fees exactly) ---------- */
+function psFeeKobo(b){
+  let f = Math.floor((3 * b + 100) / 200);   // exactly round-half-up(b * 0.015)
+  if (b >= 250000) f += 10000;               // NGN 100 is waived ONLY if Buyer Pays < NGN 2,500
+  return Math.min(200000, f);                // NGN 2,000 cap
+}
 function computeFees(priceNaira){
-  const price_kobo = Math.round(Number(priceNaira) * 100);
-  let paystackFee;
-  if (price_kobo <= 250000) paystackFee = Math.round(price_kobo * 0.015);
-  else paystackFee = Math.round(price_kobo * 0.015 + 10000);
-  paystackFee = Math.min(200000, paystackFee);
-  const split = Math.round((PLATFORM_FEE + paystackFee) / 2);
+  const p = Math.round(Number(priceNaira) * 100);
+  // Solve b = ceil((PLATFORM_FEE + Paystack(p + b)) / 2): PayLock profit is exactly NGN 200.00
+  const seeds = [Math.floor((20000000 + 15 * p) / 1985), Math.floor((30000000 + 15 * p) / 1985), Math.floor((PLATFORM_FEE + 200000 + 1) / 2)];
+  let best = -1;
+  for (let i = 0; i < seeds.length; i++) {
+    for (let b = Math.max(0, seeds[i] - 6); b <= seeds[i] + 6; b++) {
+      if (b === Math.floor((PLATFORM_FEE + psFeeKobo(p + b) + 1) / 2) && (best < 0 || b < best)) best = b;
+    }
+  }
+  if (best < 0) best = Math.floor((PLATFORM_FEE + psFeeKobo(p)) / 2);
+  const ps = psFeeKobo(p + best), total = PLATFORM_FEE + ps, sellerShare = total - best;
   return {
-    price_kobo: price_kobo,
+    price_kobo: p,
     platform_fee: PLATFORM_FEE,
-    paystack_fee: paystackFee,
-    split: split,
-    buyer_pays: price_kobo + split,
-    seller_gets: price_kobo - split
+    paystack_fee: ps,
+    split: best,
+    seller_share: sellerShare,
+    buyer_pays: p + best,
+    seller_gets: p - sellerShare
   };
 }
 function updateFeePreview(){
@@ -4115,8 +4141,21 @@ function poGuardBox(card, r, markBtn, ctl){
   rf.addEventListener('click', function(){ run(true); });
   ctl.run = run; run(false);
 }
+// window.confirm() is unreliable inside Telegram WebViews; use Telegram's own confirm when available.
+function poConfirm(msg){
+  return new Promise(function(resolve){
+    if (!navigator.onLine) { resolve(false); return; }
+    try {
+      if (tg && typeof tg.showConfirm === 'function' && (!tg.isVersionAtLeast || tg.isVersionAtLeast('6.2'))) {
+        tg.showConfirm(msg, function(ok){ resolve(!!ok); });
+        return;
+      }
+    } catch (e) {}
+    resolve(window.confirm(msg));
+  });
+}
 async function poReject(r){
-  if (!confirm('Reject this payout request? The seller hold is released and nothing is debited.')) return;
+  if (!(await poConfirm('Reject this payout request? The seller hold is released and nothing is debited.'))) return;
   try {
     const x = await api('/api/admin/payouts/' + encodeURIComponent(r.order_id) + '/reject', { method: 'POST', headers: getAuthHeader() });
     if (!x.res.ok) showToast((x.data && x.data.error) || 'Could not reject');
@@ -4149,7 +4188,7 @@ function poUploadBox(card, r, ctl){
     if (!file) { msg.className = 'po-msg bad'; msg.textContent = 'Choose a receipt file first.'; return; }
     if (!/\.(jpe?g|png|webp|pdf)$/i.test(file.name)) { msg.className = 'po-msg bad'; msg.textContent = 'Only JPG, PNG, WEBP or PDF.'; return; }
     if (file.size > 10 * 1024 * 1024) { msg.className = 'po-msg bad'; msg.textContent = 'File is too large (max 10MB).'; return; }
-    if (mode === 'send' && !confirm('Mark this payout as SENT? The seller wallet will be debited now.')) return;
+    if (mode === 'send' && !(await poConfirm('Mark this payout as SENT? The seller wallet will be debited now.'))) return;
     const key = 'up-' + oid; if (po.busy[key]) return; po.busy[key] = true;
     if (send) send.disabled = true; only.disabled = true; msg.textContent = 'Uploading...';
     const fd = new FormData(); fd.append('file', file); fd.append('mode', mode); fd.append('bank_ref', ref.value.trim()); fd.append('note', note.value.trim());
@@ -5630,7 +5669,7 @@ const TAB_OF = {
   'pg-list': 'pg-sell', 'pg-analytics': 'pg-sell', 'pg-myproducts': 'pg-sell',
   'pg-settings': 'pg-settings', 'pg-sd': 'pg-settings', 'pg-passcode': 'pg-settings', 'pg-boost-terms': 'pg-settings',
   'pg-admin': 'pg-settings', 'pg-adm-disputes': 'pg-settings', 'pg-wh': 'pg-settings', 'pg-whd': 'pg-settings',
-  'pg-adm-support': 'pg-settings', 'pg-adm-analytics': 'pg-settings', 'pg-adm-lowrate': 'pg-settings',
+  'pg-adm-support': 'pg-settings', 'pg-adm-analytics': 'pg-settings', 'pg-adm-lowrate': 'pg-settings', 'pg-adm-payouts': 'pg-settings',
   'pg-leaderboard': 'pg-home', 'pg-network': 'pg-home', 'pg-store': 'pg-home', 'pg-txd': 'pg-wallet'
 };
 function b7ActiveId(){ const c = document.querySelector('.page.active'); return c ? c.id : null; }
@@ -5676,6 +5715,7 @@ function b7PageHook(id){
   else if (id === 'pg-adm-support') b7AdmSupportLoad();
   else if (id === 'pg-adm-analytics') b7AdmAnalyticsLoad();
   else if (id === 'pg-adm-lowrate') admLowLoad();
+  else if (id === 'pg-adm-payouts') loadPayouts();
 }
 
 /* ===================== 13. ONE PIN (server-side only: users.pin_hash, bcrypt) =====================
