@@ -95,6 +95,10 @@ MINI_APP_URL = "https://telegram-bot-fixed-uqmt.onrender.com"
 TELEGRAM_WEBHOOK_SECRET = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
 
 logging.basicConfig(level=logging.INFO)
+# httpx (used by python-telegram-bot and supabase) logs every request URL at INFO,
+# and the Telegram URL contains BOT_TOKEN. Keep these loggers at WARNING.
+for _noisy in ("httpx", "httpcore", "hpack", "urllib3"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 if not all([SUPABASE_URL, SUPABASE_SERVICE_KEY, PAYSTACK_SECRET_KEY, PAYSTACK_PUBLIC_KEY, BOT_TOKEN]):
     logging.warning("One or more required environment variables are missing.")
@@ -204,24 +208,48 @@ def round_half_up(value):
     return int(math.floor(value + 0.5))
 
 
-def paystack_fee_kobo(price_kobo):
-    if price_kobo <= 250000:
-        fee = round_half_up(price_kobo * 0.015)
-    else:
-        fee = round_half_up(price_kobo * 0.015 + 10000)
+PAYSTACK_FLAT_KOBO = 10000            # NGN 100
+PAYSTACK_WAIVER_BELOW_KOBO = 250000   # NGN 100 is waived ONLY if Buyer Pays < NGN 2,500
+
+
+def paystack_fee_kobo(buyer_pays_kobo):
+    """1.5% of Buyer Pays (+NGN100 unless Buyer Pays < NGN2,500), capped at NGN2,000. Integer maths only."""
+    b = int(buyer_pays_kobo)
+    fee = (3 * b + 100) // 200          # exactly round_half_up(b * 0.015)
+    if b >= PAYSTACK_WAIVER_BELOW_KOBO:
+        fee += PAYSTACK_FLAT_KOBO
     return min(fee, PAYSTACK_FEE_CAP_KOBO)
 
 
+def _buyer_share_kobo(p):
+    """Smallest integer b with b == ceil((PLATFORM_FEE + Paystack(p + b)) / 2). Paystack depends on Buyer Pays, so this is solved, not guessed."""
+    seeds = ((20000000 + 15 * p) // 1985,    # waiver branch  (Buyer Pays < NGN 2,500)
+             (30000000 + 15 * p) // 1985,    # +NGN100 branch
+             (PLATFORM_FEE_KOBO + PAYSTACK_FEE_CAP_KOBO + 1) // 2)   # capped branch
+    found = []
+    for seed in seeds:
+        for b in range(max(0, seed - 6), seed + 7):
+            if b == (PLATFORM_FEE_KOBO + paystack_fee_kobo(p + b) + 1) // 2:
+                found.append(b)
+    if not found:
+        raise ValueError("no exact fee solution")
+    return min(found)
+
+
 def calc_fees(price_kobo):
-    ps_fee = paystack_fee_kobo(price_kobo)
-    total_extra = PLATFORM_FEE_KOBO + ps_fee
-    split = round_half_up(total_extra / 2)
+    """PayLock profit (spread - Paystack fee) is EXACTLY PLATFORM_FEE_KOBO (NGN 200.00) for every price."""
+    p = int(price_kobo)
+    b = _buyer_share_kobo(p)
+    ps = paystack_fee_kobo(p + b)
+    total = PLATFORM_FEE_KOBO + ps      # spread that must be collected
+    s = total - b                       # seller share: equals b, or b-1 kobo when total is odd
     return {
-        "paystack_fee_kobo": ps_fee,
+        "paystack_fee_kobo": ps,
         "platform_fee_kobo": PLATFORM_FEE_KOBO,
-        "split_kobo": split,
-        "buyer_pays_kobo": price_kobo + split,
-        "seller_gets_kobo": price_kobo - split,
+        "split_kobo": b,
+        "seller_share_kobo": s,
+        "buyer_pays_kobo": p + b,
+        "seller_gets_kobo": p - s,
     }
 
 # -----------------------------------------------------------------------------
@@ -2920,8 +2948,8 @@ def _notify_withdrawal(telegram_id, amount_kobo, bank_name, account_number, refe
             json={"chat_id": int(telegram_id), "text": text},
             timeout=10,
         )
-    except Exception:
-        logging.warning("_notify_withdrawal: could not text telegram_id=%s", telegram_id, exc_info=True)
+    except Exception as e:
+        logging.warning("_notify_withdrawal: failed (%s)", type(e).__name__)
 
 
 def _get_recipient_code(tid, bank_code, account_number, account_name):
@@ -7219,7 +7247,7 @@ def set_webhook():
         return jsonify({"ok": ok, "url": url})
     except Exception as e:
         logging.exception("set_webhook failed")
-        return jsonify({"ok": False, "error": str(e)}), 500
+        return jsonify({"ok": False, "error": type(e).__name__}), 500
 
 
 # Optional speed helpers (speed_assistant.py). If the file is missing or fails, the app runs exactly the same.
